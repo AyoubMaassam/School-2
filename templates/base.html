@@ -78,6 +78,12 @@
             </a>
           </li>
           <li class="nav-item">
+            <a href="{% url 'list_expenses' %}" class="nav-link {% if 'expenses' in request.path %}active{% endif %}">
+              <i class="fas fa-shopping-cart"></i>
+              <span>المصروفات</span>
+            </a>
+          </li>
+          <li class="nav-item">
             <a href="{% url 'action_log_list' %}" class="nav-link {% if 'financial-reports/logs' in request.path %}active{% endif %}">
               <i class="fas fa-history"></i>
               <span>سجل الإجراءات</span>

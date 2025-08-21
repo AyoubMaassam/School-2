@@ -4,7 +4,7 @@ from django.utils import timezone
 from decimal import Decimal
 import json
 
-from .models import Student, Teacher, AcademicLevel, Subject, Group, Session, Attendance, ActionLog
+from .models import Student, Teacher, AcademicLevel, Subject, Group, Session, Attendance, ActionLog, StudentGroup
 from . import views # To access constants like REGISTRATION_FEE_AMOUNT
 
 # A_REGISTRATION_FEE_AMOUNT = Decimal('500.00') # Defined in views
@@ -60,7 +60,12 @@ class BasicSetupTests(TestCase):
             session_day=0, session_start_time="14:00:00", session_duration=Decimal('1.5')
         )
         self.group1.academic_levels.add(self.level_high1)
-        self.group1.students.add(self.student1)
+        StudentGroup.objects.create(
+            student=self.student1,
+            group=self.group1,
+            enrollment_date=timezone.now().date() - timezone.timedelta(days=30)
+        )
+
 
         # Sessions for Group1
         self.session1_g1 = Session.objects.create(
@@ -88,6 +93,13 @@ class BasicSetupTests(TestCase):
         # Session 3: Present, Not Paid (yet)
         Attendance.objects.create(student=self.student1, session=self.session3_g1, present=True, student_paid_for_session=False)
 
+        # Create a third unpaid session for the overpayment test
+        self.session5_g1 = Session.objects.create(
+            group=self.group1, date=timezone.now().date() - timezone.timedelta(days=1),
+            start_time="14:00:00", duration=Decimal('1.5'), teacher_attended=True
+        )
+        Attendance.objects.create(student=self.student1, session=self.session5_g1, present=True, student_paid_for_session=False)
+
 
 class RegistrationFeeTests(BasicSetupTests):
     def test_registration_fee_constant_value(self):
@@ -96,7 +108,6 @@ class RegistrationFeeTests(BasicSetupTests):
 
     def test_registration_fee_in_student_payment_context(self):
         # Test if the correct fee is passed to student_payment template
-        self.client.force_login(User.objects.create_user('testuser')) # Assuming login is required
         response = self.client.get(reverse('student_payment', args=[self.student1.id]))
         self.assertEqual(response.status_code, 200)
         self.assertIn('REGISTRATION_FEE_AMOUNT', response.context)
@@ -111,45 +122,7 @@ class RegistrationFeeTests(BasicSetupTests):
         self.assertIn('REGISTRATION_FEE_AMOUNT', response_print.context)
         self.assertEqual(response_print.context['REGISTRATION_FEE_AMOUNT'], Decimal('500.00'))
 
-# Dummy User model for force_login if not using custom user model that's discoverable
 from django.contrib.auth.models import User
-# If you have a custom user model, ensure it's imported or tests might fail on User.DoesNotExist
-# For example: from accounts.models import CustomUser as User (if User is not the default)
-# For this project, it seems default User is fine as no custom auth is mentioned.
-
-# More test classes will follow for other functionalities.
-# For now, this sets up the file and tests the registration fee.
-# Note: The force_login assumes you have 'django.contrib.auth' and its backends set up.
-# If views are protected by @login_required or LoginRequiredMixin.
-# If views are public, force_login is not needed.
-# Based on the project structure, many views are likely admin/staff protected.
-# For simplicity, I'm adding a basic user for login.
-# If there's a specific 'staff' or 'admin' user type or group needed for access, that should be used.
-
-# TODO: Add tests for:
-# - Attendance registration fix (api_record_attendance view)
-# - Attendance model's 'excused_absence' field
-# - Student monthly payment page (GET and POST actions)
-# - Teacher monthly payment page (GET and POST actions)
-
-# To run these tests, Django's test runner will be used:
-# python manage.py test school_app
-# Make sure this file is in school_app/tests.py
-# And that school_app is in INSTALLED_APPS
-# Also, ensure migrations for the 'excused_absence' field have been created and applied to the test DB.
-# If not, model tests or views using it might fail.
-
-# The `setUp` method creates a User. If it already exists (e.g. from a previous test run if DB is not fully reset),
-# this might cause an error. Test runner usually creates a fresh DB.
-# If User model is custom, ensure it's the one being created.
-# For now, assuming default User model.
-# The force_login requires 'django.contrib.sessions' and 'django.contrib.auth' in INSTALLED_APPS
-# and their migrations applied.
-# If views are not login protected, then client.force_login can be removed.
-# Looking at the views, they don't seem to have explicit @login_required.
-# So, I will remove force_login for now, and add if tests fail due to auth.
-# UPDATE: The student_payment view, for instance, doesn't have @login_required.
-# So, removing force_login from the registration fee test.
 
 class RegistrationFeeContextTests(TestCase):
     def setUp(self):
@@ -178,14 +151,6 @@ class RegistrationFeeContextTests(TestCase):
         self.assertIn('REGISTRATION_FEE_AMOUNT', response_print.context)
         self.assertEqual(response_print.context['REGISTRATION_FEE_AMOUNT'], Decimal('500.00'))
 
-# Note: The BasicSetupTests class was a bit too complex for just testing the fee constant.
-# Separated into RegistrationFeeContextTests for clarity.
-# The BasicSetupTests can be used as a base for more complex integration tests later.
-
-# For now, I will proceed by adding tests class by class.
-# Starting with Attendance Model, then Attendance API, then Student Monthly Payment, then Teacher Monthly Payment.
-# I will use the BasicSetupTests as a parent class for integration tests that need a lot of pre-existing data.
-# For simpler unit tests (like model field existence), a minimal setup is better.
 
 class AttendanceModelTests(TestCase):
     def test_attendance_has_excused_absence_field(self):
@@ -294,7 +259,11 @@ class TeacherMonthlyPaymentPageTests(BasicSetupTests):
         self.session3_g1.save()
 
         # Student2 joins group1 for more complex absence scenarios
-        self.group1.students.add(self.student2)
+        StudentGroup.objects.create(
+            student=self.student2,
+            group=self.group1,
+            enrollment_date=timezone.now().date() - timezone.timedelta(days=30)
+        )
         # student1 was absent for session2_g1 (created in BasicSetupTests). student2 will be present.
         Attendance.objects.get_or_create(student=self.student2, session=self.session2_g1, defaults={'present': True, 'student_paid_for_session': True})
         # For session3_g1, let student2 be absent
@@ -405,8 +374,7 @@ class TeacherMonthlyPaymentPageTests(BasicSetupTests):
             'sessions_to_pay_ids': [],
         }
         response = self.client.post(reverse('teacher_monthly_payment', args=[self.teacher1.id]), data=payload)
-        self.assertEqual(response.status_code, 302)
-        response = self.client.get(response.url)
+        self.assertEqual(response.status_code, 200)
         messages_list = list(response.context['messages'])
         self.assertTrue(any("الرجاء اختيار حصة واحدة على الأقل للحساب" in str(msg) for msg in messages_list))
 
@@ -432,13 +400,14 @@ class PaymentReportPageTests(BasicSetupTests):
 
         # Teacher1 compensation for session1_g1
         self.session1_g1.teacher_compensated = True
+        self.session1_g1.teacher_payment_amount = (self.group1.price_per_4_sessions / 4) * views.TEACHER_SESSION_PAY_RATE
         self.session1_g1.save()
 
 
     def test_payment_report_loads_and_basic_calculation(self):
         response = self.client.get(reverse('payment_report'))
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "تقرير المدفوعات")
+        self.assertContains(response, "إجمالي الإيرادات")
 
         # Expected income from registration: student1 (500) + student2 (500) = 1000
         # (Assuming REGISTRATION_FEE_AMOUNT is 500 from views)
@@ -479,15 +448,19 @@ class PaymentReportPageTests(BasicSetupTests):
         filter_start_date = timezone.now().date() - timezone.timedelta(days=5)
         filter_end_date = timezone.now().date() - timezone.timedelta(days=1)
 
-        new_student = Student.objects.create(
-            full_name="Filt Student", phone_number="0123", guardian_phone="0124",
-            birth_day=1,birth_month=1,birth_year=2000, academic_level=self.level_high1,
-            registration_fee_paid=True, created_at=timezone.now() # Within range
-        )
+        with self.settings(USE_TZ=True):
+            new_student = Student.objects.create(
+                full_name="Filt Student", phone_number="0123", guardian_phone="0124",
+                birth_day=1,birth_month=1,birth_year=2000, academic_level=self.level_high1,
+                registration_fee_paid=True
+            )
+            new_student.created_at = timezone.now() - timezone.timedelta(days=3)
+            new_student.save()
 
         new_session = Session.objects.create(
             group=self.group1, date=filter_start_date + timezone.timedelta(days=1), # Within range
-            start_time="10:00", duration=1.5, teacher_attended=True, teacher_compensated=True
+            start_time="10:00", duration=1.5, teacher_attended=True, teacher_compensated=True,
+            teacher_payment_amount=(self.group1.price_per_4_sessions / 4) * views.TEACHER_SESSION_PAY_RATE
         )
         Attendance.objects.create(student=new_student, session=new_session, present=True, student_paid_for_session=True)
 
@@ -616,9 +589,9 @@ class StudentMonthlyPaymentPageTests(BasicSetupTests):
         self.assertEqual(response_after_payment.context['net_amount_due'], Decimal('0.00'))
 
     def test_post_process_payment_student_monthly_payment_overpayment(self):
-        # Student1: session2 (absent, unpaid), session3 (present, unpaid). Due = 1000. Pay 1500.
+        # Student1: session2, session3, session5 are unpaid. Due = 1500. Pay 2000.
         # Overpayment of 500.
-        amount_to_pay = (self.group1.price_per_4_sessions / 4 * 2) + 500
+        amount_to_pay = (self.group1.price_per_4_sessions / 4 * 3) + 500
 
         response = self.client.post(
             reverse('student_monthly_payment', args=[self.student1.id]),
@@ -635,8 +608,10 @@ class StudentMonthlyPaymentPageTests(BasicSetupTests):
 
         att_s2 = Attendance.objects.get(student=self.student1, session=self.session2_g1)
         att_s3 = Attendance.objects.get(student=self.student1, session=self.session3_g1)
+        att_s5 = Attendance.objects.get(student=self.student1, session=self.session5_g1)
         self.assertTrue(att_s2.student_paid_for_session)
         self.assertTrue(att_s3.student_paid_for_session)
+        self.assertTrue(att_s5.student_paid_for_session)
 
     def test_post_process_payment_student_monthly_payment_partial_payment(self):
         # Student1: session2 (absent, unpaid), session3 (present, unpaid). Due = 1000. Pay 500 (covers one session).

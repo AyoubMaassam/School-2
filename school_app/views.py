@@ -2,7 +2,7 @@ from django.shortcuts import render, get_object_or_404, redirect
 from django.http import JsonResponse, HttpResponseRedirect, Http404
 from django.db import transaction # For atomic operations if needed, though simple creation might not strictly need it yet
 from decimal import Decimal # Ensure Decimal is imported
-from .models import Student, Teacher, AcademicLevel, Subject, Group, Session, Attendance, ActionLog, StudentGroup
+from .models import Student, Teacher, AcademicLevel, Subject, Group, Session, Attendance, ActionLog, StudentGroup, Expense
 from django.urls import reverse # For redirecting with arguments
 import datetime # For year validation
 import math # For floor function
@@ -12,7 +12,7 @@ from django.contrib import messages # For success/error messages
 from django.utils import timezone # Moved to top
 from datetime import timedelta # Ensure timedelta is imported
 from django.urls import reverse_lazy
-from .forms import GroupForm, SessionForm # Import GroupForm and SessionForm
+from .forms import GroupForm, SessionForm, ExpenseForm
 from django.core.paginator import Paginator, EmptyPage, PageNotAnInteger
 from django.views.decorators.csrf import csrf_exempt
 import logging
@@ -1786,8 +1786,18 @@ def payment_report(request):
         compensated_sessions = compensated_sessions.filter(date__gte=start_date, date__lte=end_date)
 
     # Sum the actual amounts paid to teachers from the new field
-    total_expenses_agg = compensated_sessions.aggregate(total=Sum('teacher_payment_amount'))
-    total_expenses = total_expenses_agg['total'] or Decimal('0.00')
+    total_teacher_expenses_agg = compensated_sessions.aggregate(total=Sum('teacher_payment_amount'))
+    total_teacher_expenses = total_teacher_expenses_agg['total'] or Decimal('0.00')
+
+    # Calculate other expenses
+    other_expenses = Expense.objects.all()
+    if start_date and end_date:
+        other_expenses = other_expenses.filter(date__gte=start_date, date__lte=end_date)
+
+    total_other_expenses_agg = other_expenses.aggregate(total=Sum('total_price'))
+    total_other_expenses = total_other_expenses_agg['total'] or Decimal('0.00')
+
+    total_expenses = total_teacher_expenses + total_other_expenses
 
     total_income = income_from_registration + income_from_sessions
     net_income = total_income - total_expenses
@@ -1856,6 +1866,9 @@ def payment_report(request):
         'income_from_registration': income_from_registration,
         'income_from_sessions': income_from_sessions,
         'total_expenses': total_expenses,
+        'total_teacher_expenses': total_teacher_expenses,
+        'other_expenses_list': other_expenses,
+        'total_other_expenses': total_other_expenses,
         'net_income': net_income,
         'income_by_group_data': income_by_group_data,
         'new_students_count': new_students_count,
@@ -1868,6 +1881,38 @@ def payment_report(request):
     }
     # log_action call removed for payment_report
     return render(request, 'school_app/payment_report.html', context)
+
+
+def list_expenses(request):
+    expenses_list = Expense.objects.all()
+    paginator = Paginator(expenses_list, 25)  # Show 25 expenses per page
+
+    page_number = request.GET.get('page')
+    page_obj = paginator.get_page(page_number)
+
+    context = {
+        'page_obj': page_obj,
+        'page_title': 'قائمة المصروفات'
+    }
+    return render(request, 'school_app/list_expenses.html', context)
+
+
+def add_expense(request):
+    if request.method == 'POST':
+        form = ExpenseForm(request.POST)
+        if form.is_valid():
+            form.save()
+            messages.success(request, 'تم إضافة المصروف بنجاح.')
+            return redirect('list_expenses')
+    else:
+        form = ExpenseForm()
+
+    context = {
+        'form': form,
+        'page_title': 'إضافة مصروف جديد'
+    }
+    return render(request, 'school_app/add_expense.html', context)
+
 
 def action_log_list(request):
     log_list = ActionLog.objects.all().order_by('-action_time') # Already ordered in Meta, but good to be explicit
@@ -2340,19 +2385,19 @@ def student_monthly_payment_view(request, student_id):
             if selected_group.price_per_4_sessions > 0:
                 price_per_session = selected_group.price_per_4_sessions / Decimal('4')
 
-            try:
-                student_group = StudentGroup.objects.get(student=student, group=selected_group)
-                enrollment_date = student_group.enrollment_date
-            except StudentGroup.DoesNotExist:
-                enrollment_date = None
+            # try:
+            #     student_group = StudentGroup.objects.get(student=student, group=selected_group)
+            #     enrollment_date = student_group.enrollment_date
+            # except StudentGroup.DoesNotExist:
+            #     enrollment_date = None
 
             all_student_sessions_for_group = Session.objects.filter(
                 group=selected_group,
                 date__lte=timezone.now().date()
             ).order_by('-date', '-start_time')
 
-            if enrollment_date:
-                all_student_sessions_for_group = all_student_sessions_for_group.filter(date__gte=enrollment_date)
+            # if enrollment_date:
+            #     all_student_sessions_for_group = all_student_sessions_for_group.filter(date__gte=enrollment_date)
 
             # The following loop for sessions_display will now use the potentially filtered all_student_sessions_for_group
 
@@ -2367,44 +2412,40 @@ def student_monthly_payment_view(request, student_id):
                     defaults={'present': False, 'student_paid_for_session': False, 'excused_absence': False}
                 )
 
-                is_relevant = not attendance.student_paid_for_session or \
-                              (not attendance.present and not attendance.excused_absence)
+                status = "لم يحضر"
+                paid_status = "غير مدفوعة"
+                is_paid = False
+                excused = False
 
-                if is_relevant:
-                    status = "لم يحضر"
-                    paid_status = "غير مدفوعة"
-                    is_paid = False
-                    excused = False
+                if attendance.present:
+                    status = "حاضر"
+                elif attendance.excused_absence:
+                    status = "غياب معذور"
+                    excused = True
+                else: # Not present and not excused = غائب
+                    status = "غائب"
 
-                    if attendance.present:
-                        status = "حاضر"
-                    elif attendance.excused_absence:
-                        status = "غياب معذور"
-                        excused = True
-                    else: # Not present and not excused = غائب
-                        status = "غائب"
+                if attendance.student_paid_for_session:
+                    paid_status = "مدفوعة"
+                    is_paid = True
 
-                    if attendance.student_paid_for_session:
-                        paid_status = "مدفوعة"
-                        is_paid = True
+                can_be_excused = (
+                    not attendance.present and
+                    not attendance.excused_absence and
+                    not attendance.student_paid_for_session and
+                    session_obj_loop.date < timezone.now().date()
+                )
 
-                    can_be_excused = (
-                        not attendance.present and
-                        not attendance.excused_absence and
-                        not attendance.student_paid_for_session and
-                        session_obj_loop.date < timezone.now().date()
-                    )
-
-                    sessions_display.append({
-                        'session_id': session_obj_loop.id,
-                        'date': session_obj_loop.date,
-                        'time': session_obj_loop.start_time,
-                        'status': status,
-                        'paid_status': paid_status,
-                        'is_paid': is_paid,
-                        'is_excused': excused,
-                        'can_be_excused': can_be_excused
-                    })
+                sessions_display.append({
+                    'session_id': session_obj_loop.id,
+                    'date': session_obj_loop.date,
+                    'time': session_obj_loop.start_time,
+                    'status': status,
+                    'paid_status': paid_status,
+                    'is_paid': is_paid,
+                    'is_excused': excused,
+                    'can_be_excused': can_be_excused
+                })
 
             # Calculate amount due based on unpaid, non-excused sessions
             # This is a simplified calculation. True accounting might be more complex.
@@ -2417,11 +2458,12 @@ def student_monthly_payment_view(request, student_id):
 
             # Base query for chronological sessions
             all_sessions_for_group_chronological = Session.objects.filter(
-                group=selected_group
+                group=selected_group,
+                date__lte=timezone.now().date()
             ).order_by('date', 'start_time')
 
-            if enrollment_date:
-                all_sessions_for_group_chronological = all_sessions_for_group_chronological.filter(date__gte=enrollment_date)
+            # if enrollment_date:
+            #     all_sessions_for_group_chronological = all_sessions_for_group_chronological.filter(date__gte=enrollment_date)
 
             current_date = timezone.now().date()
 

@@ -206,3 +206,24 @@ class ActionLog(models.Model):
         ordering = ['-action_time']
         verbose_name = "سجل إجراء"
         verbose_name_plural = "سجلات الإجراءات"
+
+
+class Expense(models.Model):
+    name = models.CharField(max_length=255, verbose_name="اسم المصروف/البيان")
+    quantity = models.PositiveIntegerField(default=1, verbose_name="الكمية")
+    price_per_item = models.DecimalField(max_digits=10, decimal_places=2, verbose_name="سعر الوحدة")
+    total_price = models.DecimalField(max_digits=10, decimal_places=2, verbose_name="السعر الإجمالي", blank=True)
+    date = models.DateField(default=timezone.now, verbose_name="تاريخ المصروف")
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")
+
+    def save(self, *args, **kwargs):
+        self.total_price = self.quantity * self.price_per_item
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.name} - {self.total_price} DZD on {self.date}"
+
+    class Meta:
+        verbose_name = "مصروف"
+        verbose_name_plural = "المصروفات"
+        ordering = ['-date']

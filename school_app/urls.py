@@ -27,6 +27,10 @@ urlpatterns = [
     path('teachers/<int:teacher_id>/financial_detail/', views.teacher_financial_detail, name='teacher_financial_detail'),
     path('teachers/<int:teacher_id>/monthly_payment/', views.teacher_monthly_payment_view, name='teacher_monthly_payment'),
     path('teachers/<int:teacher_id>/group/<int:group_id>/print_receipt/', views.print_teacher_payment_receipt, name='print_teacher_payment_receipt'),
+
+    # Expense routes
+    path('expenses/', views.list_expenses, name='list_expenses'),
+    path('expenses/add/', views.add_expense, name='add_expense'),
     
     # Group routes
     path('groups/', views.group_list, name='group_list'),

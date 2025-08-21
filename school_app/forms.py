@@ -1,6 +1,6 @@
 # school_app/forms.py
 from django import forms
-from .models import Group, Subject, Teacher, AcademicLevel, Session # Added Session
+from .models import Group, Subject, Teacher, AcademicLevel, Session, Expense
 
 class GroupForm(forms.ModelForm):
     academic_levels = forms.ModelMultipleChoiceField(
@@ -122,3 +122,21 @@ class SessionForm(forms.ModelForm):
         # To allow explicitly setting it to None (Unknown) vs False (No), you might need custom handling or widget.
         # For now, we assume False if unchecked is fine.
         self.fields['teacher_attended'].required = False
+
+
+class ExpenseForm(forms.ModelForm):
+    class Meta:
+        model = Expense
+        fields = ['name', 'quantity', 'price_per_item', 'date']
+        widgets = {
+            'name': forms.TextInput(attrs={'class': 'form-control'}),
+            'quantity': forms.NumberInput(attrs={'class': 'form-control'}),
+            'price_per_item': forms.NumberInput(attrs={'class': 'form-control'}),
+            'date': forms.DateInput(attrs={'class': 'form-control', 'type': 'date'}),
+        }
+        labels = {
+            'name': "اسم المصروف/البيان",
+            'quantity': "الكمية",
+            'price_per_item': "سعر الوحدة",
+            'date': "تاريخ المصروف",
+        }

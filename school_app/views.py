@@ -1765,7 +1765,7 @@ def payment_report(request):
     if start_date and end_date:
         # Adjust end_date to include the whole day for created_at (DateTimeField)
         effective_end_date = datetime.datetime.combine(end_date, datetime.time.max)
-        students_registered_in_period = students_registered_in_period.filter(created_at__gte=start_date, created_at__lte=effective_end_date)
+        students_registered_in_period = students_registered_in_period.filter(created_at__date__gte=start_date, created_at__date__lte=end_date)
 
     # Explicitly cast count to Decimal for type consistency in multiplication
     income_from_registration = Decimal(students_registered_in_period.count()) * REGISTRATION_FEE_AMOUNT
@@ -2347,8 +2347,9 @@ def student_monthly_payment_view(request, student_id):
                 enrollment_date = None
 
             all_student_sessions_for_group = Session.objects.filter(
-                group=selected_group
-            ).order_by('-date', '-start_time') # Most recent first
+                group=selected_group,
+                date__lte=timezone.now().date()
+            ).order_by('-date', '-start_time')
 
             if enrollment_date:
                 all_student_sessions_for_group = all_student_sessions_for_group.filter(date__gte=enrollment_date)
@@ -2822,7 +2823,16 @@ def teacher_monthly_payment_view(request, teacher_id):
             selected_session_ids = request.POST.getlist('sessions_to_pay_ids')
             if not selected_session_ids:
                 messages.error(request, "الرجاء اختيار حصة واحدة على الأقل للحساب.")
-                return redirect(redirect_url)
+                return render(request, 'school_app/teacher_monthly_payment.html', {
+                    'teacher': teacher,
+                    'taught_groups': taught_groups,
+                    'selected_group': current_group_post,
+                    'sessions_to_display': sessions_to_display,
+                    'teacher_price_per_session_str': teacher_price_per_session_str,
+                    'calculated_payment_details': calculated_payment_details,
+                    'page_title': page_title,
+                    'receipt_url': request.session.pop('last_teacher_payment_receipt_url', None)
+                })
 
             # --- Simplified Calculation Logic ---
             attendance_records = Attendance.objects.filter(

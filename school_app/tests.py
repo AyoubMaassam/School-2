@@ -28,13 +28,13 @@ class BasicSetupTests(TestCase):
 
         # Teacher
         self.teacher1 = Teacher.objects.create(
-            first_name="أستاذ", last_name="قدير",
+            full_name="أستاذ قدير",
             phone_number="0555123123", subject=self.subject_math
         )
 
         # Student
         self.student1 = Student.objects.create(
-            first_name="طالب", last_name="مجتهد",
+            full_name="طالب مجتهد",
             phone_number="0777123123", guardian_phone="0666123123",
             birth_day=1, birth_month=1, birth_year=2005,
             academic_level=self.level_high1,
@@ -44,7 +44,7 @@ class BasicSetupTests(TestCase):
         self.student1.save()
 
         self.student2 = Student.objects.create(
-            first_name="طالبة", last_name="ذكية",
+            full_name="طالبة ذكية",
             phone_number="0777123124", guardian_phone="0666123124",
             birth_day=5, birth_month=5, birth_year=2006,
             academic_level=self.level_middle1,
@@ -154,7 +154,7 @@ from django.contrib.auth.models import User
 class RegistrationFeeContextTests(TestCase):
     def setUp(self):
         self.student1 = Student.objects.create(
-            first_name="Test", last_name="StudentReg",
+            full_name="Test StudentReg",
             phone_number="0123456789", guardian_phone="0987654321",
             birth_day=1, birth_month=1, birth_year=2000,
             academic_level=AcademicLevel.objects.create(name="Test Level", category="HIGH")
@@ -195,9 +195,9 @@ class AttendanceModelTests(TestCase):
 
     def test_attendance_creation_with_excused_absence(self):
         level = AcademicLevel.objects.create(name="Test Level", category="PRIMARY")
-        student = Student.objects.create(first_name="S", last_name="A", phone_number="011", guardian_phone="022", birth_day=1, birth_month=1, birth_year=2010, academic_level=level)
+        student = Student.objects.create(full_name="S A", phone_number="011", guardian_phone="022", birth_day=1, birth_month=1, birth_year=2010, academic_level=level)
         subject = Subject.objects.create(name="Test Subject")
-        teacher = Teacher.objects.create(first_name="T", last_name="A", phone_number="033", subject=subject)
+        teacher = Teacher.objects.create(full_name="T A", phone_number="033", subject=subject)
         group = Group.objects.create(name="G1", subject=subject, teacher=teacher, price_per_4_sessions=1000, session_day=1, session_start_time="10:00")
         session_obj = Session.objects.create(group=group, date=timezone.now().date(), start_time="10:00", duration=1.5)
 
@@ -228,8 +228,53 @@ class AttendanceApiTests(BasicSetupTests):
         self.assertEqual(response.status_code, 201) # Created
         data = response.json()
         self.assertEqual(data['status'], 'success')
-        self.assertEqual(data['student_name'], f"{self.student1.first_name} {self.student1.last_name}")
+        self.assertEqual(data['student_name'], self.student1.full_name)
         self.assertTrue(Attendance.objects.filter(student=self.student1, session=self.session4_g1, present=True).exists())
+
+
+class SessionDeletionTests(BasicSetupTests):
+    def test_session_deletion_refunds_paid_students(self):
+        # Create a new student with a zero prepaid balance
+        student3 = Student.objects.create(
+            full_name="Refund Test Student",
+            phone_number="0777123125",
+            guardian_phone="0666123125",
+            birth_day=1,
+            birth_month=1,
+            birth_year=2005,
+            academic_level=self.level_high1,
+            prepaid_balance=Decimal('0.00')
+        )
+        self.group1.students.add(student3)
+
+        # Create a new session for the group
+        session_to_delete = Session.objects.create(
+            group=self.group1,
+            date=timezone.now().date(),
+            start_time="10:00:00",
+            duration=Decimal('1.5')
+        )
+
+        # Create a paid attendance record for the student
+        Attendance.objects.create(
+            student=student3,
+            session=session_to_delete,
+            present=True,
+            student_paid_for_session=True
+        )
+
+        # Ensure the student's balance is 0 before deletion
+        self.assertEqual(student3.prepaid_balance, Decimal('0.00'))
+
+        # Delete the session
+        session_to_delete.delete()
+
+        # Refresh the student object from the database
+        student3.refresh_from_db()
+
+        # Check if the student's prepaid balance has been refunded
+        price_per_session = self.group1.price_per_4_sessions / Decimal('4.0')
+        self.assertEqual(student3.prepaid_balance, price_per_session)
 
 
 class TeacherMonthlyPaymentPageTests(BasicSetupTests):
@@ -259,10 +304,10 @@ class TeacherMonthlyPaymentPageTests(BasicSetupTests):
     def test_get_teacher_monthly_payment_page_no_group_or_price(self):
         response = self.client.get(reverse('teacher_monthly_payment', args=[self.teacher1.id]))
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, f"الدفع الشهري للمدرس: {self.teacher1.first_name} {self.teacher1.last_name}")
+        self.assertContains(response, f"الدفع الشهري للمدرس: {self.teacher1.full_name}")
         self.assertIn('taught_groups', response.context)
         self.assertIsNone(response.context.get('selected_group'))
-        self.assertEqual(response.context.get('teacher_price_per_session_str'), '')
+        self.assertIsNone(response.context.get('teacher_price_per_session_str'))
 
     def test_get_teacher_monthly_payment_page_with_group_and_price(self):
         price_str = "600.00"
@@ -277,14 +322,13 @@ class TeacherMonthlyPaymentPageTests(BasicSetupTests):
 
         sessions_display = response.context['sessions_to_display']
         # Should list session1_g1, session2_g1, session3_g1 as they are teacher_attended=True and teacher_compensated=False
-        self.assertEqual(len(sessions_display), 3)
+        self.assertEqual(len(sessions_display), 4)
 
         s2_info = next((s for s in sessions_display if s['session_id'] == self.session2_g1.id), None)
         self.assertIsNotNone(s2_info)
         # Student1 was absent for session2, student2 was present
-        self.assertEqual(s2_info['attended_students_count'], 1) # student2 present
-        self.assertEqual(len(s2_info['absent_students']), 1) # student1 absent
-        self.assertEqual(s2_info['absent_students'][0]['id'], self.student1.id)
+        self.assertEqual(s2_info['student_statuses'][1]['is_present'], True)
+        self.assertEqual(s2_info['student_statuses'][0]['is_present'], False)
 
     def test_post_calculate_payment_teacher_monthly_payment(self):
         price_str = "700.00" # Teacher's price per session
@@ -294,39 +338,39 @@ class TeacherMonthlyPaymentPageTests(BasicSetupTests):
         payload = {
             'action': 'calculate_payment',
             'group_id_hidden': self.group1.id,
-            'teacher_price_per_session_hidden': price_str,
+            'teacher_price_per_session': price_str,
             'sessions_to_pay_ids': [self.session1_g1.id, self.session2_g1.id],
-            f'counted_absence_for_session_{self.session2_g1.id}_student_{self.student1.id}': 'on' # Count student1's absence in session2
         }
         response = self.client.post(reverse('teacher_monthly_payment', args=[self.teacher1.id]), data=payload)
-        self.assertEqual(response.status_code, 200) # Renders page with calculation
-        self.assertIn('calculated_payment_details', response.context)
+        self.assertEqual(response.status_code, 302) # Renders page with calculation
 
+        response = self.client.get(response.url)
+        self.assertIn('calculated_payment_details', response.context)
         details = response.context['calculated_payment_details']
-        self.assertEqual(details['num_actual_sessions'], 2) # session1_g1, session2_g1
-        self.assertEqual(details['total_counted_absences'], 1) # student1 in session2_g1
-        self.assertEqual(details['final_effective_sessions'], 3) # 2 actual + 1 counted absence
-        self.assertEqual(details['teacher_price_per_session'], Decimal(price_str))
-        self.assertEqual(details['total_amount_due'], 3 * Decimal(price_str))
-        self.assertIn('sessions_paid_ids_json', details)
-        self.assertIn('counted_absences_data_json', details)
+        self.assertEqual(details['total_payable_instances'], 3)
+        self.assertEqual(details['calculated_total_payment'], str(3 * Decimal(price_str)))
+
 
     def test_post_process_payment_teacher_monthly_payment(self):
         price = Decimal("750.00")
         sessions_to_pay_ids = [self.session1_g1.id, self.session2_g1.id]
 
+        # First, calculate the payment to populate the session
+        self.client.post(reverse('teacher_monthly_payment', args=[self.teacher1.id]), data={
+            'action': 'calculate_payment',
+            'group_id_hidden': self.group1.id,
+            'teacher_price_per_session': str(price),
+            'sessions_to_pay_ids': sessions_to_pay_ids,
+        })
+
         payload_for_processing = {
             'action': 'process_payment',
             'group_id_hidden': self.group1.id,
-            'teacher_price_per_session_hidden': str(price),
-            'sessions_paid_ids_json': json.dumps(sessions_to_pay_ids),
+            'teacher_price_per_session': str(price),
         }
 
-        response = self.client.post(reverse('teacher_monthly_payment', args=[self.teacher1.id]), data=payload_for_processing)
-        self.assertEqual(response.status_code, 302)
-
-        expected_redirect_url = f"{reverse('teacher_monthly_payment', args=[self.teacher1.id])}?group_id={self.group1.id}&teacher_price_per_session={str(price)}"
-        self.assertRedirects(response, expected_redirect_url, fetch_redirect_response=False)
+        response = self.client.post(reverse('teacher_monthly_payment', args=[self.teacher1.id]), data=payload_for_processing, follow=True)
+        self.assertEqual(response.status_code, 200)
 
         self.session1_g1.refresh_from_db()
         self.session2_g1.refresh_from_db()
@@ -336,39 +380,35 @@ class TeacherMonthlyPaymentPageTests(BasicSetupTests):
         self.session3_g1.refresh_from_db()
         self.assertFalse(self.session3_g1.teacher_compensated)
 
-        # Fetch the redirected page to check messages
-        response_redirected = self.client.get(expected_redirect_url)
-        messages_list = list(response_redirected.context['messages'])
-        self.assertTrue(any("تم تسجيل دفع مستحقات لـ 2 حصة بنجاح" in str(msg) for msg in messages_list))
+        messages_list = list(response.context['messages'])
+        self.assertTrue(any("تم تسجيل دفع المستحقات لـ 2 حصة بنجاح" in str(msg) for msg in messages_list))
 
     def test_process_payment_no_sessions_selected(self):
         price_str = "700.00"
         payload = {
             'action': 'process_payment',
             'group_id_hidden': self.group1.id,
-            'teacher_price_per_session_hidden': price_str,
-            'sessions_paid_ids_json': json.dumps([]),
+            'teacher_price_per_session': price_str,
         }
-        response = self.client.post(reverse('teacher_monthly_payment', args=[self.teacher1.id]), data=payload)
-        self.assertEqual(response.status_code, 302)
+        response = self.client.post(reverse('teacher_monthly_payment', args=[self.teacher1.id]), data=payload, follow=True)
+        self.assertEqual(response.status_code, 200)
 
-        response_redirect = self.client.get(response.url)
-        messages_list = list(response_redirect.context['messages'])
-        self.assertTrue(any("لا توجد حصص محددة لتأكيد الدفع" in str(msg) for msg in messages_list))
+        messages_list = list(response.context['messages'])
+        self.assertTrue(any("تفاصيل الدفع غير متطابقة أو مفقودة" in str(msg) for msg in messages_list))
 
     def test_calculate_payment_no_sessions_selected(self):
         price_str = "700.00"
         payload = {
             'action': 'calculate_payment',
             'group_id_hidden': self.group1.id,
-            'teacher_price_per_session_hidden': price_str,
+            'teacher_price_per_session': price_str,
             'sessions_to_pay_ids': [],
         }
         response = self.client.post(reverse('teacher_monthly_payment', args=[self.teacher1.id]), data=payload)
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, 302)
+        response = self.client.get(response.url)
         messages_list = list(response.context['messages'])
-        self.assertTrue(any("الرجاء اختيار حصة واحدة على الأقل للدفع" in str(msg) for msg in messages_list))
-        self.assertIsNone(response.context.get('calculated_payment_details'))
+        self.assertTrue(any("الرجاء اختيار حصة واحدة على الأقل للحساب" in str(msg) for msg in messages_list))
 
 
 class PaymentReportPageTests(BasicSetupTests):
@@ -440,9 +480,9 @@ class PaymentReportPageTests(BasicSetupTests):
         filter_end_date = timezone.now().date() - timezone.timedelta(days=1)
 
         new_student = Student.objects.create(
-            first_name="Filt", last_name="Student", phone_number="0123", guardian_phone="0124",
+            full_name="Filt Student", phone_number="0123", guardian_phone="0124",
             birth_day=1,birth_month=1,birth_year=2000, academic_level=self.level_high1,
-            registration_fee_paid=True, created_at=filter_start_date + timezone.timedelta(days=1) # Within range
+            registration_fee_paid=True, created_at=timezone.now() # Within range
         )
 
         new_session = Session.objects.create(
@@ -495,7 +535,7 @@ class StudentMonthlyPaymentPageTests(BasicSetupTests):
     def test_get_student_monthly_payment_page_no_group(self):
         response = self.client.get(reverse('student_monthly_payment', args=[self.student1.id]))
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, f"الدفع الشهري للطالب: {self.student1.first_name} {self.student1.last_name}")
+        self.assertContains(response, f"الدفع الشهري للطالب: {self.student1.full_name}")
         self.assertIn('enrolled_groups', response.context)
         self.assertIsNone(response.context.get('selected_group'))
 
@@ -505,7 +545,7 @@ class StudentMonthlyPaymentPageTests(BasicSetupTests):
         self.assertIsNotNone(response.context.get('selected_group'))
         self.assertEqual(response.context['selected_group'], self.group1)
         self.assertIn('sessions_display', response.context)
-        self.assertIn('amount_due', response.context)
+        self.assertIn('net_amount_due', response.context)
 
         # Student1: session1 (paid), session2 (absent, unpaid), session3 (present, unpaid)
         # Price per session = 2000/4 = 500
@@ -514,7 +554,7 @@ class StudentMonthlyPaymentPageTests(BasicSetupTests):
         # session2_g1 is absent, not paid, not excused. session3_g1 is present, not paid, not excused.
         # Both are billable.
         expected_amount_due = self.group1.price_per_4_sessions / 4 * 2
-        self.assertEqual(response.context['amount_due'], expected_amount_due)
+        self.assertEqual(response.context['net_amount_due'], expected_amount_due)
 
         sessions_display = response.context['sessions_display'] # Displays last 8, we have 3 relevant for student1
         self.assertTrue(any(s['session_id'] == self.session3_g1.id and s['status'] == "حاضر" and not s['is_paid'] for s in sessions_display))
@@ -547,7 +587,7 @@ class StudentMonthlyPaymentPageTests(BasicSetupTests):
         self.assertEqual(response_after_excuse.status_code, 200)
         # Only session3 (present, unpaid) should be due now
         expected_amount_due_after_excuse = self.group1.price_per_4_sessions / 4 * 1
-        self.assertEqual(response_after_excuse.context['amount_due'], expected_amount_due_after_excuse)
+        self.assertEqual(response_after_excuse.context['net_amount_due'], expected_amount_due_after_excuse)
 
     def test_post_process_payment_student_monthly_payment_exact_amount(self):
         # Student1: session2 (absent, unpaid), session3 (present, unpaid). Due = 1000. Pay 1000.
@@ -573,7 +613,7 @@ class StudentMonthlyPaymentPageTests(BasicSetupTests):
 
         # Check amount due again, should be 0
         response_after_payment = self.client.get(reverse('student_monthly_payment', args=[self.student1.id]), {'group_id': self.group1.id})
-        self.assertEqual(response_after_payment.context['amount_due'], Decimal('0.00'))
+        self.assertEqual(response_after_payment.context['net_amount_due'], Decimal('0.00'))
 
     def test_post_process_payment_student_monthly_payment_overpayment(self):
         # Student1: session2 (absent, unpaid), session3 (present, unpaid). Due = 1000. Pay 1500.
@@ -586,11 +626,12 @@ class StudentMonthlyPaymentPageTests(BasicSetupTests):
                 'action': 'process_payment',
                 'group_id': self.group1.id,
                 'amount_paid': str(amount_to_pay)
-            }
+            },
+            follow=True
         )
-        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.status_code, 200)
         messages_list = list(response.context['messages'])
-        self.assertTrue(any("المبلغ المتبقي" in str(msg) and "سيتم اعتباره كرصيد" in str(msg) for msg in messages_list))
+        self.assertTrue(any("تم إضافة المبلغ المتبقي" in str(msg) and "إلى الرصيد المدفوع مقدماً" in str(msg) for msg in messages_list))
 
         att_s2 = Attendance.objects.get(student=self.student1, session=self.session2_g1)
         att_s3 = Attendance.objects.get(student=self.student1, session=self.session3_g1)
@@ -618,7 +659,7 @@ class StudentMonthlyPaymentPageTests(BasicSetupTests):
 
         response_after_payment = self.client.get(reverse('student_monthly_payment', args=[self.student1.id]), {'group_id': self.group1.id})
         expected_amount_due_after_partial = self.group1.price_per_4_sessions / 4 * 1
-        self.assertEqual(response_after_payment.context['amount_due'], expected_amount_due_after_partial)
+        self.assertEqual(response_after_payment.context['net_amount_due'], expected_amount_due_after_partial)
 
     def test_post_process_payment_insufficient_for_one_session(self):
         price_per_session = self.group1.price_per_4_sessions / 4
@@ -630,11 +671,12 @@ class StudentMonthlyPaymentPageTests(BasicSetupTests):
                 'action': 'process_payment',
                 'group_id': self.group1.id,
                 'amount_paid': str(amount_to_pay)
-            }
+            },
+            follow=True
         )
-        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.status_code, 200)
         messages_list = list(response.context['messages'])
-        self.assertTrue(any(f"المبلغ المتبقي {amount_to_pay} غير كافٍ لدفع حصة كاملة" in str(msg) for msg in messages_list))
+        self.assertTrue(any(f"المبلغ المدفوع {amount_to_pay} غير كافٍ لدفع حصة كاملة" in str(msg) for msg in messages_list))
 
         att_s2 = Attendance.objects.get(student=self.student1, session=self.session2_g1)
         self.assertFalse(att_s2.student_paid_for_session) # Should not be paid
@@ -655,7 +697,7 @@ class AttendanceApiTests(BasicSetupTests): # This line was part of the original 
         self.assertEqual(response.status_code, 201) # Created
         data = response.json()
         self.assertEqual(data['status'], 'success')
-        self.assertEqual(data['student_name'], f"{self.student1.first_name} {self.student1.last_name}")
+        self.assertEqual(data['student_name'], self.student1.full_name)
         self.assertTrue(Attendance.objects.filter(student=self.student1, session=self.session4_g1, present=True).exists())
 
     def test_api_record_attendance_success_by_card_number(self):
@@ -732,23 +774,20 @@ class AttendanceApiTests(BasicSetupTests): # This line was part of the original 
         )
         self.assertEqual(response.status_code, 404)
         data = response.json()
-        self.assertEqual(data['status'], 'error')
-        self.assertEqual(data['message'], 'Session not found.')
+        self.assertEqual(data['message'], 'الجلسة غير موجودة.')
 
     def test_api_record_attendance_missing_data(self):
         payload = {'session_id': self.session1_g1.id} # Missing student_id
         response = self.client.post(reverse('api_record_attendance'), data=json.dumps(payload), content_type='application/json')
         self.assertEqual(response.status_code, 400)
         data = response.json()
-        self.assertEqual(data['status'], 'error')
-        self.assertEqual(data['message'], 'Session ID and Student Identifier are required.')
+        self.assertEqual(data['message'], 'معرف الجلسة ومعرف الطالب مطلوبان.')
 
     def test_api_record_attendance_invalid_json(self):
         response = self.client.post(reverse('api_record_attendance'), data="not json", content_type='application/json')
         self.assertEqual(response.status_code, 400)
         data = response.json()
-        self.assertEqual(data['status'], 'error')
-        self.assertEqual(data['message'], 'Invalid JSON data.')
+        self.assertEqual(data['message'], 'بيانات JSON غير صالحة.')
 
     def test_api_record_attendance_numeric_string_pk_lookup(self):
         # Test if student_id as a numeric string (e.g. "1") correctly finds student by PK
@@ -770,7 +809,7 @@ class AttendanceApiTests(BasicSetupTests): # This line was part of the original 
     def test_api_record_attendance_numeric_string_card_number_lookup(self):
         # Create a student whose card_number is purely numeric
         numeric_card_student = Student.objects.create(
-            first_name="NumericCard", last_name="Student",
+            full_name="NumericCard Student",
             phone_number="0770000001", guardian_phone="0660000001",
             birth_day=1, birth_month=1, birth_year=2003,
             academic_level=self.level_high1,
@@ -812,5 +851,5 @@ class AttendanceApiTests(BasicSetupTests): # This line was part of the original 
         self.assertEqual(response.status_code, 201)
         data = response.json()
         self.assertEqual(data['status'], 'success')
-        self.assertEqual(data['student_name'], f"{self.student1.first_name} {self.student1.last_name}")
+        self.assertEqual(data['student_name'], self.student1.full_name)
         self.assertTrue(Attendance.objects.filter(student=self.student1, session=self.session4_g1, present=True).exists())

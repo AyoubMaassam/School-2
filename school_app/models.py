@@ -1,4 +1,4 @@
-from django.db import models
+from django.db import models, transaction
 from django.utils import timezone
 from decimal import Decimal
 
@@ -125,6 +125,23 @@ class Session(models.Model):
 
     def absent_students_count(self):
         return self.attendance_set.filter(present=False).count()
+
+    def delete(self, *args, **kwargs):
+        with transaction.atomic():
+            # Check if the group and price are valid before proceeding
+            if self.group and self.group.price_per_4_sessions and self.group.price_per_4_sessions > 0:
+                price_per_session = self.group.price_per_4_sessions / Decimal('4.0')
+
+                # Find all paid attendance records for this session
+                paid_attendances = self.attendance_set.filter(student_paid_for_session=True)
+
+                for attendance in paid_attendances:
+                    student = attendance.student
+                    student.prepaid_balance += price_per_session
+                    student.save(update_fields=['prepaid_balance'])
+
+            # After handling refunds, proceed with the actual deletion
+            super(Session, self).delete(*args, **kwargs)
 
 class Attendance(models.Model):
     student = models.ForeignKey(Student, on_delete=models.CASCADE, verbose_name="الطالب")
